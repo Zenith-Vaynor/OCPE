@@ -1,5 +1,5 @@
 const express = require('express');
-const { evaluateSubmission } = require('./judge');
+const { submissionQueue } = require('./queue');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -53,20 +53,61 @@ app.post('/submit', async (req, res) => {
   }
 
   try {
-    const result = await evaluateSubmission({
+    const job = await submissionQueue.add('evaluate', {
       code,
       testCases: normalizedCases,
       timeLimitMs,
       memLimitMb,
       stopOnFirstFailure: Boolean(stopOnFirstFailure),
     });
-    return res.status(200).json(result);
+
+    return res.status(202).json({
+      jobId: job.id,
+      status: 'queued',
+      statusUrl: `/submissions/${job.id}`,
+    });
   } catch (err) {
-    console.error('Evaluation error:', err);
-    return res.status(500).json({ error: 'Internal evaluation failure.' });
+    console.error('Enqueue error:', err);
+    return res.status(500).json({ error: 'Failed to enqueue submission.' });
+  }
+});
+
+app.get('/submissions/:jobId', async (req, res) => {
+  try {
+    const job = await submissionQueue.getJob(req.params.jobId);
+
+    if (!job) {
+      return res.status(404).json({ error: 'Submission not found.' });
+    }
+
+    const state = await job.getState();
+
+    if (state === 'completed') {
+      return res.status(200).json({
+        jobId: job.id,
+        status: 'completed',
+        result: job.returnvalue,
+      });
+    }
+
+    if (state === 'failed') {
+      return res.status(200).json({
+        jobId: job.id,
+        status: 'failed',
+        error: job.failedReason || 'Unknown worker failure.',
+      });
+    }
+
+    return res.status(200).json({
+      jobId: job.id,
+      status: state,
+    });
+  } catch (err) {
+    console.error('Status lookup error:', err);
+    return res.status(500).json({ error: 'Failed to retrieve submission status.' });
   }
 });
 
 app.listen(PORT, () => {
-  console.log(`OCPE server listening on http://localhost:${PORT}`);
+  console.log(`OCPE API listening on http://localhost:${PORT}`);
 });
