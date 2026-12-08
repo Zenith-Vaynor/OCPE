@@ -1,6 +1,8 @@
+const http = require('http');
 const express = require('express');
 const { submissionQueue } = require('./queue');
 const { prisma } = require('./db');
+const { attachRealtime } = require('./realtime');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -11,7 +13,6 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'ocpe-api' });
 });
 
-// List all available problems
 app.get('/problems', async (req, res) => {
   try {
     const problems = await prisma.problem.findMany({
@@ -31,7 +32,6 @@ app.get('/problems', async (req, res) => {
   }
 });
 
-// Fetch a single problem with ONLY its sample test cases
 app.get('/problems/:slug', async (req, res) => {
   try {
     const problem = await prisma.problem.findUnique({
@@ -56,7 +56,6 @@ app.get('/problems/:slug', async (req, res) => {
   }
 });
 
-// Submit code against a problem's full test suite (sample + hidden)
 app.post('/submit', async (req, res) => {
   const { problemSlug, code, stopOnFirstFailure = false } = req.body;
 
@@ -111,6 +110,7 @@ app.post('/submit', async (req, res) => {
       submissionId: submission.id,
       status: submission.status,
       statusUrl: `/submissions/${submission.id}`,
+      wsUrl: `/ws?submissionId=${submission.id}`,
     });
   } catch (err) {
     console.error('Submit error:', err);
@@ -118,7 +118,6 @@ app.post('/submit', async (req, res) => {
   }
 });
 
-// Recent submission history
 app.get('/submissions', async (req, res) => {
   try {
     const submissions = await prisma.submission.findMany({
@@ -143,7 +142,6 @@ app.get('/submissions', async (req, res) => {
   }
 });
 
-// Fetch a single persisted submission by UUID
 app.get('/submissions/:id', async (req, res) => {
   try {
     const submission = await prisma.submission.findUnique({
@@ -164,6 +162,20 @@ app.get('/submissions/:id', async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`OCPE API listening on http://localhost:${PORT}`);
+const server = http.createServer(app);
+const realtime = attachRealtime(server);
+
+server.listen(PORT, () => {
+  console.log(`OCPE API + WebSocket server listening on http://localhost:${PORT}`);
 });
+
+async function shutdown() {
+  console.log('\n[API] Shutting down gracefully...');
+  await realtime.close();
+  server.close();
+  await prisma.$disconnect();
+  process.exit(0);
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

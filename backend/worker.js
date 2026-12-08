@@ -25,6 +25,16 @@ const worker = new Worker(
         timeLimitMs,
         memLimitMb,
         stopOnFirstFailure,
+        onTestCaseComplete: async ({ completed, total, caseResult }) => {
+          await job.updateProgress({
+            completed,
+            total,
+            testCases: caseResult.testCase,
+            verdict: caseResult.verdict,
+            timeMs: caseResult.timeMs,
+            memoryKb: caseResult.memoryKb,
+          });
+        },
       });
 
       await prisma.submission.update({

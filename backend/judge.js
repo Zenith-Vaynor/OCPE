@@ -98,6 +98,7 @@ async function evaluateSubmission({
   timeLimitMs = 1000,
   memLimitMb = 256,
   stopOnFirstFailure = false,
+  onTestCaseComplete,
 }) {
   const jobId = crypto.randomUUID();
   const jobDir = path.join(TEMP_ROOT, jobId);
@@ -153,6 +154,13 @@ async function evaluateSubmission({
       });
 
       results.push(caseResult);
+      if(typeof onTestCaseComplete === 'function'){
+        await onTestCaseComplete({
+          completed: i+1,
+          total: testCases.length,
+          caseResult,
+        });
+      }
       maxTimeMs = Math.max(maxTimeMs, caseResult.timeMs);
       maxMemoryKb = Math.max(maxMemoryKb, caseResult.memoryKb);
 
