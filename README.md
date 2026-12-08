@@ -58,7 +58,7 @@ flowchart LR
 **Prerequisites:** Docker and Docker Compose v2.
 
 ```bash
-git clone [https://github.com/](https://github.com/)Zenith-Vaynor/ocpe.git
+git clone [https://github.com/](https://github.com/)Zenith-Vaynor/OCPE.git
 cd ocpe
 docker compose up --build -d
 ```
