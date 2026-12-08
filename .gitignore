@@ -4,3 +4,7 @@ temp/*
 *.out
 .env
 engine/runner
+
+*.kate-swp
+.*.swp
+*.swp
