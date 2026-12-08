@@ -32,14 +32,14 @@ void applyLimits(long long tLimitMs, long long mLimitMb){
     setrlimit(RLIMIT_FSIZE, &fLimit);
 }
 
-void printJson(const string& vdt, long long tMs, long mKb, int exitC, int sig){
+void printJson(const string& vdt, long long tMs, long mKb, int exitC, int sig) {
     cout << "{"
-        << "\"verdict\":\"" << vdt << "\","
-        << "\"timeMs\":\"" << tMs << "\","
-        << "\"memoryKb\":\"" << mKb << "\","
-        << "\"exitCode\":\"" << exitC << "\","
-        << "\"signal\":\"" << sig << "\","
-        << "}" << endl;
+         << "\"verdict\":\"" << vdt << "\","
+         << "\"timeMs\":" << tMs << ","
+         << "\"memoryKb\":" << mKb << ","
+         << "\"exitCode\":" << exitC << ","
+         << "\"signal\":" << sig
+         << "}" << endl;
 }
 
 int main(int argc, char* argv[]){
