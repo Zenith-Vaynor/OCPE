@@ -1,18 +1,57 @@
 const { Worker } = require('bullmq');
 const { evaluateSubmission } = require('./judge');
 const { QUEUE_NAME, REDIS_CONNECTION } = require('./queue');
+const { prisma } = require('./db');
 
 const CONCURRENCY = Number(process.env.WORKER_CONCURRENCY) || 2;
 
 const worker = new Worker(
   QUEUE_NAME,
   async (job) => {
-    console.log(`[Worker] Starting job ${job.id} (${job.data.testCases.length} test case(s))`);
-    const result = await evaluateSubmission(job.data);
-    return {
-      ...result,
-      jobId: job.id,
-    };
+    const { submissionId, code, testCases, timeLimitMs, memLimitMb, stopOnFirstFailure } =
+      job.data;
+
+    console.log(`[Worker] Starting submission ${submissionId} (${testCases.length} test case(s))`);
+
+    await prisma.submission.update({
+      where: { id: submissionId },
+      data: { status: 'RUNNING' },
+    });
+
+    try {
+      const result = await evaluateSubmission({
+        code,
+        testCases,
+        timeLimitMs,
+        memLimitMb,
+        stopOnFirstFailure,
+      });
+
+      await prisma.submission.update({
+        where: { id: submissionId },
+        data: {
+          status: 'COMPLETED',
+          verdict: result.verdict,
+          passedCount: result.passedCount,
+          totalCount: result.totalCount,
+          maxTimeMs: result.maxTimeMs,
+          maxMemoryKb: result.maxMemoryKb,
+          compileError: result.compileError || '',
+          results: result.results,
+        },
+      });
+
+      return { ...result, submissionId };
+    } catch (err) {
+      await prisma.submission.update({
+        where: { id: submissionId },
+        data: {
+          status: 'FAILED',
+          compileError: err.message || 'Internal worker failure',
+        },
+      });
+      throw err;
+    }
   },
   {
     connection: REDIS_CONNECTION,
@@ -22,7 +61,7 @@ const worker = new Worker(
 
 worker.on('completed', (job, result) => {
   console.log(
-    `[Worker] Completed job ${job.id} -> ${result.verdict} (${result.passedCount}/${result.totalCount})`
+    `[Worker] Completed ${result.submissionId} -> ${result.verdict} (${result.passedCount}/${result.totalCount})`
   );
 });
 
@@ -30,10 +69,10 @@ worker.on('failed', (job, err) => {
   console.error(`[Worker] Failed job ${job?.id}:`, err.message);
 });
 
-// Finish active judge runs cleanly on Ctrl+C
 async function shutdown() {
-  console.log('\n[Worker] Shutting down...');
+  console.log('\n[Worker] Shutting down gracefully...');
   await worker.close();
+  await prisma.$disconnect();
   process.exit(0);
 }
 

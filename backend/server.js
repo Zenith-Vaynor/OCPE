@@ -1,9 +1,9 @@
 const express = require('express');
 const { submissionQueue } = require('./queue');
+const { prisma } = require('./db');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const MAX_TEST_CASES = 50;
 
 app.use(express.json({ limit: '1mb' }));
 
@@ -11,100 +11,156 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'ocpe-api' });
 });
 
-app.post('/submit', async (req, res) => {
-  const {
-    code,
-    testCases,
-    input,
-    expectedOutput,
-    timeLimitMs,
-    memLimitMb,
-    stopOnFirstFailure = false,
-  } = req.body;
+// List all available problems
+app.get('/problems', async (req, res) => {
+  try {
+    const problems = await prisma.problem.findMany({
+      select: {
+        id: true,
+        slug: true,
+        title: true,
+        timeLimitMs: true,
+        memLimitMb: true,
+      },
+      orderBy: { id: 'asc' },
+    });
+    res.json({ problems });
+  } catch (err) {
+    console.error('List problems error:', err);
+    res.status(500).json({ error: 'Failed to load problems.' });
+  }
+});
 
+// Fetch a single problem with ONLY its sample test cases
+app.get('/problems/:slug', async (req, res) => {
+  try {
+    const problem = await prisma.problem.findUnique({
+      where: { slug: req.params.slug },
+      include: {
+        testCases: {
+          where: { isSample: true },
+          orderBy: { orderIndex: 'asc' },
+          select: { orderIndex: true, input: true, expectedOutput: true },
+        },
+      },
+    });
+
+    if (!problem) {
+      return res.status(404).json({ error: 'Problem not found.' });
+    }
+
+    res.json(problem);
+  } catch (err) {
+    console.error('Get problem error:', err);
+    res.status(500).json({ error: 'Failed to load problem.' });
+  }
+});
+
+// Submit code against a problem's full test suite (sample + hidden)
+app.post('/submit', async (req, res) => {
+  const { problemSlug, code, stopOnFirstFailure = false } = req.body;
+
+  if (typeof problemSlug !== 'string' || problemSlug.trim().length === 0) {
+    return res.status(400).json({ error: 'Field "problemSlug" is required.' });
+  }
   if (typeof code !== 'string' || code.trim().length === 0) {
     return res.status(400).json({ error: 'Field "code" must be a non-empty string.' });
   }
 
-  let normalizedCases;
-
-  if (testCases !== undefined) {
-    if (!Array.isArray(testCases) || testCases.length === 0) {
-      return res.status(400).json({ error: 'Field "testCases" must be a non-empty array.' });
-    }
-    if (testCases.length > MAX_TEST_CASES) {
-      return res
-        .status(400)
-        .json({ error: `A maximum of ${MAX_TEST_CASES} test cases is allowed per submission.` });
-    }
-    for (let i = 0; i < testCases.length; i++) {
-      if (typeof testCases[i] !== 'object' || testCases[i] === null) {
-        return res.status(400).json({ error: `testCases[${i}] must be an object.` });
-      }
-    }
-    normalizedCases = testCases;
-  } else {
-    normalizedCases = [
-      {
-        input: typeof input === 'string' ? input : '',
-        expectedOutput,
-      },
-    ];
-  }
-
   try {
-    const job = await submissionQueue.add('evaluate', {
-      code,
-      testCases: normalizedCases,
-      timeLimitMs,
-      memLimitMb,
-      stopOnFirstFailure: Boolean(stopOnFirstFailure),
+    const problem = await prisma.problem.findUnique({
+      where: { slug: problemSlug.trim() },
+      include: {
+        testCases: { orderBy: { orderIndex: 'asc' } },
+      },
     });
+
+    if (!problem) {
+      return res.status(404).json({ error: `Problem "${problemSlug}" not found.` });
+    }
+    if (problem.testCases.length === 0) {
+      return res.status(400).json({ error: 'Problem has no test cases configured.' });
+    }
+
+    const submission = await prisma.submission.create({
+      data: {
+        problemId: problem.id,
+        code,
+        status: 'QUEUED',
+        totalCount: problem.testCases.length,
+      },
+    });
+
+    await submissionQueue.add(
+      'evaluate',
+      {
+        submissionId: submission.id,
+        code,
+        testCases: problem.testCases.map((tc) => ({
+          input: tc.input,
+          expectedOutput: tc.expectedOutput,
+        })),
+        timeLimitMs: problem.timeLimitMs,
+        memLimitMb: problem.memLimitMb,
+        stopOnFirstFailure: Boolean(stopOnFirstFailure),
+      },
+      { jobId: submission.id }
+    );
 
     return res.status(202).json({
-      jobId: job.id,
-      status: 'queued',
-      statusUrl: `/submissions/${job.id}`,
+      submissionId: submission.id,
+      status: submission.status,
+      statusUrl: `/submissions/${submission.id}`,
     });
   } catch (err) {
-    console.error('Enqueue error:', err);
-    return res.status(500).json({ error: 'Failed to enqueue submission.' });
+    console.error('Submit error:', err);
+    return res.status(500).json({ error: 'Failed to create submission.' });
   }
 });
 
-app.get('/submissions/:jobId', async (req, res) => {
+// Recent submission history
+app.get('/submissions', async (req, res) => {
   try {
-    const job = await submissionQueue.getJob(req.params.jobId);
+    const submissions = await prisma.submission.findMany({
+      take: 20,
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        status: true,
+        verdict: true,
+        passedCount: true,
+        totalCount: true,
+        maxTimeMs: true,
+        maxMemoryKb: true,
+        createdAt: true,
+        problem: { select: { slug: true, title: true } },
+      },
+    });
+    res.json({ submissions });
+  } catch (err) {
+    console.error('List submissions error:', err);
+    res.status(500).json({ error: 'Failed to load submissions.' });
+  }
+});
 
-    if (!job) {
+// Fetch a single persisted submission by UUID
+app.get('/submissions/:id', async (req, res) => {
+  try {
+    const submission = await prisma.submission.findUnique({
+      where: { id: req.params.id },
+      include: {
+        problem: { select: { slug: true, title: true } },
+      },
+    });
+
+    if (!submission) {
       return res.status(404).json({ error: 'Submission not found.' });
     }
 
-    const state = await job.getState();
-
-    if (state === 'completed') {
-      return res.status(200).json({
-        jobId: job.id,
-        status: 'completed',
-        result: job.returnvalue,
-      });
-    }
-
-    if (state === 'failed') {
-      return res.status(200).json({
-        jobId: job.id,
-        status: 'failed',
-        error: job.failedReason || 'Unknown worker failure.',
-      });
-    }
-
-    return res.status(200).json({
-      jobId: job.id,
-      status: state,
-    });
+    res.json(submission);
   } catch (err) {
-    console.error('Status lookup error:', err);
-    return res.status(500).json({ error: 'Failed to retrieve submission status.' });
+    console.error('Get submission error:', err);
+    res.status(500).json({ error: 'Failed to load submission.' });
   }
 });
 

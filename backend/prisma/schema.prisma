@@ -1,0 +1,58 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum SubmissionStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+model Problem {
+  id          Int          @id @default(autoincrement())
+  slug        String       @unique
+  title       String
+  description String
+  timeLimitMs Int          @default(1000)
+  memLimitMb  Int          @default(256)
+  createdAt   DateTime     @default(now())
+  testCases   TestCase[]
+  submissions Submission[]
+}
+
+model TestCase {
+  id             Int     @id @default(autoincrement())
+  problemId      Int
+  input          String
+  expectedOutput String
+  isSample       Boolean @default(false)
+  orderIndex     Int     @default(0)
+  problem        Problem @relation(fields: [problemId], references: [id], onDelete: Cascade)
+
+  @@index([problemId, orderIndex])
+}
+
+model Submission {
+  id           String           @id @default(uuid())
+  problemId    Int
+  code         String
+  status       SubmissionStatus @default(QUEUED)
+  verdict      String?
+  passedCount  Int              @default(0)
+  totalCount   Int              @default(0)
+  maxTimeMs    Int              @default(0)
+  maxMemoryKb  Int              @default(0)
+  compileError String           @default("")
+  results      Json?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+  problem      Problem          @relation(fields: [problemId], references: [id], onDelete: Cascade)
+
+  @@index([problemId, createdAt])
+}
