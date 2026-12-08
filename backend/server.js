@@ -170,7 +170,7 @@ server.listen(PORT, () => {
 });
 
 async function shutdown() {
-  console.log('\n[API] Shutting down gracefully...');
+  console.log('\n[API] Shutting down...');
   await realtime.close();
   server.close();
   await prisma.$disconnect();

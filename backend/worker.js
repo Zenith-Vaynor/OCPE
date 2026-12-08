@@ -80,7 +80,7 @@ worker.on('failed', (job, err) => {
 });
 
 async function shutdown() {
-  console.log('\n[Worker] Shutting down gracefully...');
+  console.log('\n[Worker] Shutting down...');
   await worker.close();
   await prisma.$disconnect();
   process.exit(0);
