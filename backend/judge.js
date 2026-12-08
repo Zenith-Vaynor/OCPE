@@ -9,8 +9,7 @@ const execFileAsync = promisify(execFile);
 const RUNNER_PATH = path.resolve(__dirname, '../engine/runner');
 const TEMP_ROOT = path.resolve(__dirname, '../temp');
 
-// Normalizing line endings and trailing whitespace like standard online judges
-function normalizeOutput(text){
+function normalizeOutput(text) {
   return text
     .replace(/\r\n/g, '\n')
     .split('\n')
@@ -19,107 +18,173 @@ function normalizeOutput(text){
     .trimEnd();
 }
 
-async function readFileSafe(filePath, maxChars = 10000){
-  try{
+function sanitizeCompileError(stderr, jobDir) {
+  return stderr.split(jobDir + path.sep).join('');
+}
+
+async function readFileSafe(filePath, maxChars = 10000) {
+  try {
     const content = await fs.readFile(filePath, 'utf8');
     return content.length > maxChars
       ? content.slice(0, maxChars) + '\n...[truncated]'
       : content;
-  }catch{
+  } catch {
     return '';
   }
 }
 
+async function runSingleTestCase({
+  binaryPath,
+  jobDir,
+  index,
+  testCase,
+  safeTimeMs,
+  safeMemMb,
+}) {
+  const inputPath = path.join(jobDir, `in_${index}.txt`);
+  const outputPath = path.join(jobDir, `out_${index}.txt`);
+  const errorPath = path.join(jobDir, `err_${index}.txt`);
+
+  const input = typeof testCase.input === 'string' ? testCase.input : '';
+  await fs.writeFile(inputPath, input, 'utf8');
+
+  const { stdout } = await execFileAsync(
+    RUNNER_PATH,
+    [
+      binaryPath,
+      inputPath,
+      outputPath,
+      errorPath,
+      String(safeTimeMs),
+      String(safeMemMb),
+    ],
+    {
+      timeout: safeTimeMs + 3000,
+      maxBuffer: 1024 * 1024,
+    }
+  );
+
+  const runResult = JSON.parse(stdout.trim());
+  const [actualOutput, stderrOutput] = await Promise.all([
+    readFileSafe(outputPath),
+    readFileSafe(errorPath),
+  ]);
+
+  let verdict = runResult.verdict;
+  const hasExpected =
+    testCase.expectedOutput !== undefined && testCase.expectedOutput !== null;
+
+  if (verdict === 'OK' && hasExpected) {
+    const passed =
+      normalizeOutput(actualOutput) === normalizeOutput(String(testCase.expectedOutput));
+    verdict = passed ? 'AC' : 'WA';
+  }
+
+  return {
+    testCase: index + 1,
+    verdict,
+    timeMs: runResult.timeMs,
+    memoryKb: runResult.memoryKb,
+    exitCode: runResult.exitCode,
+    signal: runResult.signal,
+    output: actualOutput,
+    error: stderrOutput,
+  };
+}
+
 async function evaluateSubmission({
   code,
-  input = '',
-  expectedOutput,
+  testCases = [{ input: '' }],
   timeLimitMs = 1000,
   memLimitMb = 256,
+  stopOnFirstFailure = false,
 }) {
   const jobId = crypto.randomUUID();
   const jobDir = path.join(TEMP_ROOT, jobId);
-
   const sourcePath = path.join(jobDir, 'solution.cpp');
   const binaryPath = path.join(jobDir, 'solution.out');
-  const inputPath = path.join(jobDir, 'in.txt');
-  const outputPath = path.join(jobDir, 'out.txt');
-  const errorPath = path.join(jobDir, 'err.txt');
 
-  // Clamping limits so clients cannot request unbounded CPU or RAM
   const safeTimeMs = Math.min(Math.max(Number(timeLimitMs) || 1000, 100), 5000);
   const safeMemMb = Math.min(Math.max(Number(memLimitMb) || 256, 32), 512);
 
-  try{
-    // 1. Create isolated workspace and write source + stdin
+  try {
+    // 1. Write source code once
     await fs.mkdir(jobDir, { recursive: true });
-    await Promise.all([
-      fs.writeFile(sourcePath, code, 'utf8'),
-      fs.writeFile(inputPath, input, 'utf8'),
-    ]);
+    await fs.writeFile(sourcePath, code, 'utf8');
 
-    // Compiling with g++
-    try{
+    // 2. Compile once
+    try {
       await execFileAsync('g++', ['-O2', sourcePath, '-o', binaryPath], {
         timeout: 10000,
         maxBuffer: 1024 * 1024,
       });
-    }catch(compileErr){
-      return{
+    } catch (compileErr) {
+      const rawErr = compileErr.killed
+        ? 'Compilation timed out (exceeded 10s).'
+        : compileErr.stderr || compileErr.message;
+
+      return {
         jobId,
         verdict: 'CE',
-        timeMs: 0,
-        memoryKb: 0,
-        output: '',
-        error: compileErr.killed
-          ? 'Compilation timed out (exceeded 10s).'
-          : compileErr.stderr || compileErr.message,
+        passedCount: 0,
+        totalCount: testCases.length,
+        maxTimeMs: 0,
+        maxMemoryKb: 0,
+        compileError: sanitizeCompileError(rawErr, jobDir),
+        results: [],
       };
     }
 
-    // Executing compiled binary inside our C++ POSIX sandbox runner
-    const { stdout } = await execFileAsync(
-      RUNNER_PATH,
-      [
+    // 3. Execute sequentially across all test cases
+    const results = [];
+    let passedCount = 0;
+    let maxTimeMs = 0;
+    let maxMemoryKb = 0;
+    let firstFailureVerdict = null;
+
+    for (let i = 0; i < testCases.length; i++) {
+      const caseResult = await runSingleTestCase({
         binaryPath,
-        inputPath,
-        outputPath,
-        errorPath,
-        String(safeTimeMs),
-        String(safeMemMb),
-      ],
-      {
-        timeout: safeTimeMs + 3000,
-        maxBuffer: 1024 * 1024,
+        jobDir,
+        index: i,
+        testCase: testCases[i],
+        safeTimeMs,
+        safeMemMb,
+      });
+
+      results.push(caseResult);
+      maxTimeMs = Math.max(maxTimeMs, caseResult.timeMs);
+      maxMemoryKb = Math.max(maxMemoryKb, caseResult.memoryKb);
+
+      const isPassing = caseResult.verdict === 'AC' || caseResult.verdict === 'OK';
+      if (isPassing) {
+        passedCount++;
+      } else if (!firstFailureVerdict) {
+        firstFailureVerdict = caseResult.verdict;
       }
-    );
 
-    const runResult = JSON.parse(stdout.trim());
-    const [actualOutput, stderrOutput] = await Promise.all([
-      readFileSafe(outputPath),
-      readFileSafe(errorPath),
-    ]);
-
-    // Comparing o/p when expectedOutput is provided
-    let finalVerdict = runResult.verdict;
-    if (finalVerdict === 'OK' && expectedOutput !== undefined && expectedOutput !== null){
-      const passed =
-        normalizeOutput(actualOutput) === normalizeOutput(String(expectedOutput));
-      finalVerdict = passed ? 'AC' : 'WA';
+      if (stopOnFirstFailure && !isPassing) {
+        break;
+      }
     }
 
-    return{
+    // 4. Compute aggregate verdict (AC if all cases matched expected output, else OK or first failure)
+    let overallVerdict = firstFailureVerdict;
+    if (!overallVerdict) {
+      overallVerdict = results.every((r) => r.verdict === 'AC') ? 'AC' : 'OK';
+    }
+
+    return {
       jobId,
-      verdict: finalVerdict,
-      timeMs: runResult.timeMs,
-      memoryKb: runResult.memoryKb,
-      exitCode: runResult.exitCode,
-      signal: runResult.signal,
-      output: actualOutput,
-      error: stderrOutput,
+      verdict: overallVerdict,
+      passedCount,
+      totalCount: testCases.length,
+      maxTimeMs,
+      maxMemoryKb,
+      compileError: '',
+      results,
     };
-  }finally{
-    // Always clean up temp files, even on CE, TLE, or unexpected errors
+  } finally {
     await fs.rm(jobDir, { recursive: true, force: true });
   }
 }

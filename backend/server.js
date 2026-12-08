@@ -3,30 +3,62 @@ const { evaluateSubmission } = require('./judge');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const MAX_TEST_CASES = 50;
 
-// Parsing incoming JSON payloads (up to 1 MB)
 app.use(express.json({ limit: '1mb' }));
 
-// Health check route
 app.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'ocpe-api' });
 });
 
-// Submission evaluation route
 app.post('/submit', async (req, res) => {
-  const { code, input, expectedOutput, timeLimitMs, memLimitMb } = req.body;
+  const {
+    code,
+    testCases,
+    input,
+    expectedOutput,
+    timeLimitMs,
+    memLimitMb,
+    stopOnFirstFailure = false,
+  } = req.body;
 
-  if(typeof code !== 'string' || code.trim().length === 0){
+  if (typeof code !== 'string' || code.trim().length === 0) {
     return res.status(400).json({ error: 'Field "code" must be a non-empty string.' });
   }
 
-  try{
+  let normalizedCases;
+
+  if (testCases !== undefined) {
+    if (!Array.isArray(testCases) || testCases.length === 0) {
+      return res.status(400).json({ error: 'Field "testCases" must be a non-empty array.' });
+    }
+    if (testCases.length > MAX_TEST_CASES) {
+      return res
+        .status(400)
+        .json({ error: `A maximum of ${MAX_TEST_CASES} test cases is allowed per submission.` });
+    }
+    for (let i = 0; i < testCases.length; i++) {
+      if (typeof testCases[i] !== 'object' || testCases[i] === null) {
+        return res.status(400).json({ error: `testCases[${i}] must be an object.` });
+      }
+    }
+    normalizedCases = testCases;
+  } else {
+    normalizedCases = [
+      {
+        input: typeof input === 'string' ? input : '',
+        expectedOutput,
+      },
+    ];
+  }
+
+  try {
     const result = await evaluateSubmission({
       code,
-      input: typeof input === 'string' ? input : '',
-      expectedOutput,
+      testCases: normalizedCases,
       timeLimitMs,
       memLimitMb,
+      stopOnFirstFailure: Boolean(stopOnFirstFailure),
     });
     return res.status(200).json(result);
   } catch (err) {
