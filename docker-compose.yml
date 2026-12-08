@@ -1,0 +1,60 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ocpe_user
+      POSTGRES_PASSWORD: ocpe_pass
+      POSTGRES_DB: ocpe
+    volumes:
+      - ocpe_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ocpe_user -d ocpe"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    restart: unless-stopped
+    command: sh -c "npx prisma migrate deploy && node prisma/seed.js && node server.js"
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      DATABASE_URL: "postgresql://ocpe_user:ocpe_pass@postgres:5432/ocpe?schema=public"
+      REDIS_HOST: "valkey"
+      REDIS_PORT: "6379"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+
+  worker:
+    build: .
+    restart: unless-stopped
+    command: ["node", "worker.js"]
+    pids_limit: 256
+    environment:
+      DATABASE_URL: "postgresql://ocpe_user:ocpe_pass@postgres:5432/ocpe?schema=public"
+      REDIS_HOST: "valkey"
+      REDIS_PORT: "6379"
+      WORKER_CONCURRENCY: "2"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+
+volumes:
+  ocpe_pgdata:
