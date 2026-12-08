@@ -2,7 +2,7 @@
 
 A full-stack, containerized C++ online judge and browser IDE built with a custom POSIX execution sandbox, asynchronous BullMQ worker pool, PostgreSQL persistence, and live WebSocket verdict streaming.
 
-    ![OCPE Workbench](docs/)
+[OCPE Workbench](docs/)
 
 ## Architecture
 
